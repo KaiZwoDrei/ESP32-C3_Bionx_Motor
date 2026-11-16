@@ -2,7 +2,6 @@
 #include <Arduino.h>
 #include "driver/uart.h"
 #include "driver/gpio.h"
-#include <algorithm>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/event_groups.h"
@@ -13,19 +12,13 @@
 #define UART_NUM 1
 
 #define Button_PIN  4
-#define TXD_PIN 9   // ESP32-C3 Supermicro
-//#define RXD_PIN 10  // ESP32-C3 Supermicro
-#define RXD_PIN 7  // ESP32-C3 Supermicro
-
+// Display wird nur beschrieben (kein Empfang): UART1 TX liegt auf GPIO7
+#define DISPLAY_TX_PIN 7  // ESP32-C3 Supermicro
 
 #define UART_BAUD_RATE 115200
-#define UART_QUEUE_SIZE 10
-#define UART_RX_BUF_SIZE 1024
-#define UART_TX_BUF_SIZE 1024
 
 // Externe Referenzen
 extern ButtonState button;
-bool  light;  // status Licht
 
 // Assistenzmodi
 const int16_t MODE_OFF = 0;
@@ -46,18 +39,13 @@ const int16_t recuLevels[] = {0, Recu_1, Recu_2, Recu_3};  // 0 = kein Reku
 const size_t recuLevelsCount = sizeof(recuLevels) / sizeof(recuLevels[0]);
 
 uint8_t tx_frame[14];
-uint8_t uart_buf[8];
-uint16_t throttle_value = 0;
-uint16_t brake_value = 0;
-
-QueueHandle_t uart_queue;
 
 // Hilfsfunktion: Index finden
 int findAssistIndex(int16_t mode) {
     for (size_t i = 0; i < assistModesCount; i++) {
         if (assistModes[i] == mode) return i;
     }
-    return 0; // default MODE_OFF
+    return 0; // unbekannt -> Index 0 (ECO)
 }
 
 // Zyklisches Umschalten Assistenzmodus
@@ -137,7 +125,7 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
     DBG_PRINTLN(button.pressCount);
 
     switch (button.pressCount) {
-        case 3:  // Doppelklick: Wechsel zwischen Reku- und Normalmodus
+        case 3:  // Dreifachklick: Wechsel zwischen Reku- und Normalmodus
             if (recuLevel == 0) {
                 // Rekuperation einschalten, auf Basis aktuellen assistLevel
                 toggleRecuMode(assistLevel, recuLevel);
@@ -175,7 +163,7 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
             }
             break;
 
-        case 2:  // Dreifachklick: Beispiel System Shutdown
+        case 2:  // Doppelklick: BionX-Akku abschalten (nur bei Original-Akku wirksam)
             writeBionxRegister(ID_BATTERY, REG_BATTERY_CONFIG_SHUTDOWN, 0x01);
             DBG_PRINTLN("System Shutdown");
             break;
@@ -214,12 +202,10 @@ void setupDisplay() {
         .rx_flow_ctrl_thresh = 122,
         .source_clk = UART_SCLK_APB,
     };
-    uart_queue = xQueueCreate(1, sizeof(uint32_t));
 
     ESP_ERROR_CHECK(uart_param_config(UART_NUM, &uart_config));
-    //ESP_ERROR_CHECK(uart_set_pin(UART_NUM, TXD_PIN, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM, 256, 0, 0, 0, 0));
-    uart_set_pin(UART_NUM, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    uart_set_pin(UART_NUM, DISPLAY_TX_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     uart_disable_rx_intr(UART_NUM);
     uart_set_rts(UART_NUM, 0);
     pinMode(Button_PIN, INPUT_PULLUP);
@@ -283,27 +269,4 @@ void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint16_t motorSpeed, 
     uart_write_bytes(UART_NUM, (const char*)tx_frame, 14);
     uart_wait_tx_done(UART_NUM, portMAX_DELAY);
     uart_flush(UART_NUM);
-}
-
-int16_t readUART() {
-    //uart_set_pin(UART_NUM, UART_PIN_NO_CHANGE, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    //uart_set_rts(UART_NUM, 1);
-    //uart_enable_rx_intr(UART_NUM);
-
-    uint8_t uart_buf[8];
-    int len = uart_read_bytes(UART_NUM, uart_buf, sizeof(uart_buf), portMAX_DELAY);
-
-    for (size_t i = 0; i < 10; i++) {
-        if (len < 8 || uart_buf[4] != 0x65) {
-            uart_flush(UART_NUM);
-            len = uart_read_bytes(UART_NUM, uart_buf, sizeof(uart_buf), portMAX_DELAY);
-        }
-    }
-
-    if (uart_buf[4] == 0x65) {
-        uint16_t throttle_val = std::min(std::max(uart_buf[7] - 43, 0) * 100 / 153, 99);
-        uart_flush(UART_NUM);
-        return throttle_val;
-    }
-    return 100;
 }

@@ -21,34 +21,10 @@ struct BionxMotorState {
 };
 extern struct BionxMotorState motorState;
 
-// Konstanten für Berechnungen und Regler
-const int32_t TORQUE_FACTOR = (int32_t)(1.5625 * 65536);
-const int32_t PEAK_WEIGHT = (int32_t)(0.8 * 65536);
-const int32_t CURVE_WEIGHT = (int32_t)(0.2 * 65536);
-
-#define DECAY_PER_TICK (int32_t)(0.95 * 65536)
-#define FIXED_SCALE_16 65536UL
-
+// Torque-Schwellen (Rohwert Reg 0x21, 1 LSB = 1.5625 %)
+// > HIGH: schneller Filter, > LOW: langsamer Filter, darunter: Abklingen
 const int32_t TORQUE_THRESHOLD_HIGH = 15;
 const int32_t TORQUE_THRESHOLD_LOW = 2;
-
-#define FIXED_SCALE 16777216UL
-
-#define INV_10 ((uint32_t)(FIXED_SCALE / 10))
-#define INV_100 ((uint32_t)(FIXED_SCALE / 100))
-#define INV_1000 ((uint32_t)(FIXED_SCALE / 1000))
-#define INV_51 ((uint32_t)(FIXED_SCALE / 51))
-
-#define MINSPEED 0
-
-#define BATTERY_INV_UPPER_RANGE 165191UL
-#define BATTERY_INV_LOWER_RANGE 934734UL
-
-#define IIR_ALPHA (int32_t)(0.05 * 65536)
-#define IIR_1MALPHA (int32_t)(0.95 * 65536)
-
-const unsigned long STATUS_INTERVAL = 1000;
-const unsigned long PEAK_INTERVAL = 400;
 
 // Task-Deklarationen
 void torqueTask(void *parameter);
@@ -79,13 +55,7 @@ extern bool batteryConnected;
 // Mutex für CAN-Bus Zugriff
 extern SemaphoreHandle_t canMutex;
 
-// Geschützte Zugriffe auf Bionx Register mit Mutex
-uint8_t safeReadBionxRegister(uint8_t device, uint8_t reg, uint16_t *value);
-uint8_t safeWriteBionxRegister(uint8_t device, uint8_t reg, uint16_t value);
-
 // Funktionsdeklarationen
 void setupBionx();
 uint8_t calculateBatteryLevel(uint32_t Voltage);
 uint16_t processTorque(uint16_t rawTorque);
-
-void printTaskStats();

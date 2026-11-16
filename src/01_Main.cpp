@@ -4,17 +4,9 @@
 #include "08_uartdisplay.h"
 #include "09_project_config.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
-#include "freertos/event_groups.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include "07_web_dashboard.h"
-
-// Globale Task Handles und Synchronisationsobjekte
-TaskHandle_t torqueTaskHandle = NULL;
-TaskHandle_t buttonTaskHandle = NULL;
-SemaphoreHandle_t uartSemaphore;
-EventGroupHandle_t taskEventGroup;
 
 // Betriebsmodi
 bool configMode = false; // Config/WiFi-Modus (Button 5s beim Boot)
@@ -83,8 +75,6 @@ void setup() {
   // Peripherie Setup (IMMER)
   setupCAN();
   setupBionx();
-  uartSemaphore = xSemaphoreCreateMutex();
-  taskEventGroup = xEventGroupCreate();
   setupDisplay();
 
   // NORMAL MODE: Fahrregelung; CONFIG MODE: Dashboard + kontrollierter Test

@@ -37,12 +37,7 @@ TickType_t lastActivityTime = 0;
 
 bool batteryConnected = false;
 
-extern EventGroupHandle_t taskEventGroup;
 extern bool configMode;
-
-QueueHandle_t torqueQueue;
-QueueHandle_t speedQueue;
-QueueHandle_t statusQueue;
 
 // ---------------------------------------------------------
 // Config-Mode Testzustand (nur vom Web-UI gesetzt)
@@ -120,20 +115,20 @@ void setupBionx() {
   } else {
     motorState.wheelCircMm = 2100;  // Fallback
   }
-  torqueQueue = xQueueCreate(1, sizeof(uint16_t));
-  speedQueue = xQueueCreate(1, sizeof(uint16_t));
-  statusQueue = xQueueCreate(1, sizeof(uint32_t));
 }
 
-static uint32_t filteredVoltage = 54000UL;
+static uint32_t filteredVoltage = 54000UL;  // mV
 
+// Akkustand 0..100 % aus Spannung in mV (Ganzzahl, Q8-Rundung)
+// Kennlinie: 38,0..44,0 V -> 0..15 %, 44,0..51,5 V -> 15..90 %, 51,5..53,6 V -> 90..100 %
+// Tiefpass: neu = (290 * alt + 10 * Messung) / 300  (Aufruf alle ~350 ms)
 uint8_t calculateBatteryLevel(uint32_t Voltage) {
-  #define FILTER_SCALE 300
-  #define ALPHA 10
-  #define BATTERY_VOLTAGE_MIN 38000UL
-  #define BATTERY_VOLTAGE_MAX 53600UL
-  #define UPPER_LINEAR_START 51500UL
-  #define LOWER_LINEAR_END 44000UL
+  constexpr int FILTER_SCALE = 300;
+  constexpr int ALPHA = 10;
+  constexpr uint32_t BATTERY_VOLTAGE_MIN = 38000UL;
+  constexpr uint32_t BATTERY_VOLTAGE_MAX = 53600UL;
+  constexpr uint32_t UPPER_LINEAR_START = 51500UL;
+  constexpr uint32_t LOWER_LINEAR_END = 44000UL;
   filteredVoltage = ((FILTER_SCALE - ALPHA) * filteredVoltage + ALPHA * Voltage) / FILTER_SCALE;
 
   if (filteredVoltage >= BATTERY_VOLTAGE_MAX) return 100;
@@ -319,14 +314,25 @@ void statusTask(void *parameter) {
   }
 }
 
+// Torque-Rohwert -> Motorlevel (0..64 bei Assist 150), komplett Festkomma Q16.16.
+// Alle Gleitkomma-Literale unten werden vom Compiler zu Ganzzahlen ausgerechnet,
+// zur Laufzeit gibt es keine Float-Operation.
+//
+//   raw > 15      : schneller IIR, alpha = 983/65536  (~1,5 %)
+//   raw > 2       : langsamer IIR, alpha =   6/65536  (~0,01 %)
+//   sonst         : Abklingen alle 5 ms mit Faktor DECAY_SLOW (0,99)
+//
+// Hinweis Abklingen: der Term (DECAY_RANGE * filtered) >> 40 ist bei realen
+// Torque-Werten (filtered < 2^26) immer 0. Wirksam ist daher konstant 0,99 pro 5 ms
+// (Halbwertszeit ~345 ms). So faehrt sich das Rad aktuell, bewusst so gelassen.
 uint16_t processTorque(uint16_t rawTorque) {
-  #define Q16_SHIFT 16
-  #define Q16_SCALE 65536
-  #define ALPHA_1PCT ((uint32_t)(0.0001 * 65536))
-  #define ALPHA_2PCT ((uint32_t)(0.015 * 65536))
-  #define DECAY_MIN ((uint32_t)(0.99 * 65536))
-  #define DECAY_MAX ((uint32_t)(0.8 * 65536))
-  #define DECAY_RANGE (DECAY_MIN - DECAY_MAX)
+  constexpr int Q16_SHIFT = 16;
+  constexpr int Q16_SCALE = 65536;
+  constexpr uint32_t ALPHA_SLOW = (uint32_t)(0.0001 * 65536);  // = 6
+  constexpr uint32_t ALPHA_FAST = (uint32_t)(0.015 * 65536);   // = 983
+  constexpr uint32_t DECAY_SLOW = (uint32_t)(0.99 * 65536);    // = 64880, langsames Abklingen
+  constexpr uint32_t DECAY_FAST = (uint32_t)(0.8 * 65536);     // = 52428, schnelles Abklingen
+  constexpr uint32_t DECAY_RANGE = DECAY_SLOW - DECAY_FAST;
   const TickType_t DECAY_INTERVAL = pdMS_TO_TICKS(5);
 
   static int32_t filtered = 0;
@@ -335,18 +341,18 @@ uint16_t processTorque(uint16_t rawTorque) {
   int32_t torque = (int32_t)rawTorque << Q16_SHIFT;
 
   if (torque >= (TORQUE_THRESHOLD_HIGH << Q16_SHIFT)) {
-    int64_t temp = (int64_t)torque * ALPHA_2PCT +
-                   (int64_t)filtered * (Q16_SCALE - ALPHA_2PCT);
+    int64_t temp = (int64_t)torque * ALPHA_FAST +
+                   (int64_t)filtered * (Q16_SCALE - ALPHA_FAST);
     filtered = (int32_t)((temp + (1 << 15)) >> Q16_SHIFT);
   } else if (torque >= (TORQUE_THRESHOLD_LOW << Q16_SHIFT)) {
-    int64_t temp = (int64_t)torque * ALPHA_1PCT +
-                   (int64_t)filtered * (Q16_SCALE - ALPHA_1PCT);
+    int64_t temp = (int64_t)torque * ALPHA_SLOW +
+                   (int64_t)filtered * (Q16_SCALE - ALPHA_SLOW);
     filtered = (int32_t)((temp + (1 << 15)) >> Q16_SHIFT);
   } else {
     if ((xTaskGetTickCount() - lastDecay) >= DECAY_INTERVAL) {
-      int64_t decay = DECAY_MIN - ((DECAY_RANGE * (int64_t)filtered) >> 40);
-      decay = (decay > DECAY_MIN) ? DECAY_MIN :
-              (decay < DECAY_MAX) ? DECAY_MAX : decay;
+      int64_t decay = DECAY_SLOW - ((DECAY_RANGE * (int64_t)filtered) >> 40);
+      decay = (decay > DECAY_SLOW) ? DECAY_SLOW :
+              (decay < DECAY_FAST) ? DECAY_FAST : decay;
 
       int64_t temp = (int64_t)filtered * decay;
       filtered = (int32_t)((temp + (1 << 15)) >> Q16_SHIFT);
@@ -354,8 +360,10 @@ uint16_t processTorque(uint16_t rawTorque) {
     }
   }
 
+  // Skalierung mit Unterstuetzungsstufe (Eco 50 / Drive 100 / Sport 150), Q16 -> Ganzzahl
   int32_t gauge = (int32_t)((filtered * motorState.assistLevel / 150) >> 16);
 
+  // Unterspannungs-Drosselung: unter 43 V linear runter bis 50 % bei 39 V
   if (motorState.motorVoltage < 43000 && motorState.motorVoltage > 0) {
     if (motorState.motorVoltage <= 39000) {
       gauge = gauge * 50 / 100;
