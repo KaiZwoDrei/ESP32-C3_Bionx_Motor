@@ -6,6 +6,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/event_groups.h"
+#include "09_project_config.h"
+#include "02_bionx_motor.h"
 
 // Lokale Variablen
 #define UART_NUM 1
@@ -70,11 +72,11 @@ void toggleRecuMode(int16_t assistLevel, int16_t &recuLevel) {
     int idx = findAssistIndex(assistLevel);
     if (recuLevel == 0) {
         recuLevel = recuLevels[idx + 1];
-        Serial.print("RECU Mode ON: ");
-        Serial.println(recuLevel);
+        DBG_PRINT("RECU Mode ON: ");
+        DBG_PRINTLN(recuLevel);
     } else {
         recuLevel = 0;
-        Serial.println("RECU Mode OFF");
+        DBG_PRINTLN("RECU Mode OFF");
     }
 }
 
@@ -107,8 +109,8 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
                 }
                 button.lastPressTime = currentTime;
 
-                Serial.print("Press detected: ");
-                Serial.println(button.pressCount);
+                DBG_PRINT("Press detected: ");
+                DBG_PRINTLN(button.pressCount);
             } else {
                 button.lastReleaseTime = currentTime;
             }
@@ -118,8 +120,8 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
         if (button.debouncedState == LOW && !button.longPressHandled) {
             if ((currentTime - button.pressStartTime) > LONG_PRESS_TIME) {
                 light = !light;
-                Serial.print("Long Press - Light: ");
-                Serial.println(light ? "ON" : "OFF");
+                DBG_PRINT("Long Press - Light: ");
+                DBG_PRINTLN(light ? "ON" : "OFF");
                 button.longPressHandled = true;
                 button.pressCount = 0;
             }
@@ -131,8 +133,8 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
     (currentTime - button.lastPressTime) > CLICK_TIMEOUT &&
     button.debouncedState == HIGH) {
 
-    Serial.print("Processing clicks: ");
-    Serial.println(button.pressCount);
+    DBG_PRINT("Processing clicks: ");
+    DBG_PRINTLN(button.pressCount);
 
     switch (button.pressCount) {
         case 3:  // Doppelklick: Wechsel zwischen Reku- und Normalmodus
@@ -142,13 +144,13 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
             } else {
                 // Rekuperation ausschalten, zurück zu normalem assistLevel (bleibt unverändert)
                 recuLevel = 0;
-                Serial.println("RECU Mode OFF due to double click");
+                DBG_PRINTLN("RECU Mode OFF due to double click");
             }
             break;
 
         case 1:  // Einzelklick: Modi wechseln
-            Serial.print("Case 1 Click. RecuLevel: ");
-            Serial.println(recuLevel);
+            DBG_PRINT("Case 1 Click. RecuLevel: ");
+            DBG_PRINTLN(recuLevel);
             if (recuLevel != 0) {
                 // Im Rekuperationsmodus -> Rekuperationslevel zyklisch wechseln
                 int idx = 0;
@@ -163,19 +165,19 @@ int16_t handleButton(int16_t &assistLevel, bool &light, int16_t &recuLevel) {
                 idx = (idx % (recuLevelsCount - 1)) + 1;
                 recuLevel = recuLevels[idx];
 
-                Serial.print("Cycling RECU Mode: ");
-                Serial.println(recuLevel);
+                DBG_PRINT("Cycling RECU Mode: ");
+                DBG_PRINTLN(recuLevel);
             } else {
                 // Im normalen Modus -> Assistenzmodus zyklisch wechseln
                 cycleAssistMode(assistLevel);
-                Serial.print("New Assist Mode: ");
-                Serial.println(assistLevel);
+                DBG_PRINT("New Assist Mode: ");
+                DBG_PRINTLN(assistLevel);
             }
             break;
 
         case 2:  // Dreifachklick: Beispiel System Shutdown
             writeBionxRegister(ID_BATTERY, REG_BATTERY_CONFIG_SHUTDOWN, 0x01);
-            Serial.println("System Shutdown");
+            DBG_PRINTLN("System Shutdown");
             break;
 
         default:
@@ -215,15 +217,16 @@ void setupDisplay() {
     uart_queue = xQueueCreate(1, sizeof(uint32_t));
 
     ESP_ERROR_CHECK(uart_param_config(UART_NUM, &uart_config));
-    ESP_ERROR_CHECK(uart_set_pin(UART_NUM, TXD_PIN, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    //ESP_ERROR_CHECK(uart_set_pin(UART_NUM, TXD_PIN, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM, 256, 0, 0, 0, 0));
-    pinMode(Button_PIN, INPUT_PULLUP);
-}
-
-void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint8_t motorSpeed, uint8_t motorStatus, uint8_t batteryLevel, uint8_t motorlevel, bool light) {
     uart_set_pin(UART_NUM, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     uart_disable_rx_intr(UART_NUM);
     uart_set_rts(UART_NUM, 0);
+    pinMode(Button_PIN, INPUT_PULLUP);
+}
+
+void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint16_t motorSpeed, uint8_t motorStatus, uint8_t batteryLevel, uint8_t motorlevel, bool light) {
+    
 
     int8_t segmentdisp;
     int8_t error = 0;
@@ -233,7 +236,7 @@ void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint8_t motorSpeed, u
         (uint32_t)millis() < can_error_display_until_ms) {
         error = (int8_t)can_display_error_code;  // E1=BUS_OFF, E2=STOPPED, E3=Timeout
     } else if (batteryLevel == 0) {
-        error = 1;
+        error = 10;
     }
 
     if (light ||rekupLevel < 0) {
@@ -245,7 +248,11 @@ void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint8_t motorSpeed, u
             segmentdisp = motorlevel + (motorlevel >> 1) + (motorlevel >> 4); // Umrechnung 0-64 --> 0-100
         }
     } else {
-        segmentdisp = motorSpeed; // Speed auf Bar-Graph wenn Licht aus
+        // motorSpeed ist der BionX CAN-Rohwert (Reg 0x11, RPM / 9.091).
+        // Umrechnung in km/h basierend auf Radumfang (Fallback 2100mm):
+        uint16_t circMm = (motorState.wheelCircMm > 0) ? motorState.wheelCircMm : 2100;
+        uint8_t speedKmh = (uint8_t)(((uint32_t)motorSpeed * circMm * 3 + 2750) / 5500);
+        segmentdisp = speedKmh; // Speed in km/h auf 7-Segment/Bar-Graph wenn Licht aus
     }
 
 
@@ -279,9 +286,9 @@ void updateDisplay(int16_t assistLevel, int8_t rekupLevel, uint8_t motorSpeed, u
 }
 
 int16_t readUART() {
-    uart_set_pin(UART_NUM, UART_PIN_NO_CHANGE, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    uart_set_rts(UART_NUM, 1);
-    uart_enable_rx_intr(UART_NUM);
+    //uart_set_pin(UART_NUM, UART_PIN_NO_CHANGE, RXD_PIN, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    //uart_set_rts(UART_NUM, 1);
+    //uart_enable_rx_intr(UART_NUM);
 
     uint8_t uart_buf[8];
     int len = uart_read_bytes(UART_NUM, uart_buf, sizeof(uart_buf), portMAX_DELAY);

@@ -3,20 +3,21 @@
 
 // Struktur zur Bündelung aller motorspezifischen CAN-Bus-Daten
 struct BionxMotorState {
-    int16_t assistLevel;
-    uint16_t motorSpeed;
-    uint16_t motorPower;
-    uint16_t motorTemperature;
-    uint16_t motorStatus;
-    uint32_t motorVoltage;
-    int32_t gauge;
-    int16_t rekupLevel;
-    int32_t level;
-    int16_t motorlevel;
-    bool light;
-    uint16_t rawTorque;
-    uint16_t maxMotorCurrent;
-    uint16_t currentMotorPower;
+  int16_t assistLevel;
+  uint16_t motorSpeed;
+  uint16_t motorPower;
+  uint16_t motorTemperature;
+  uint16_t motorStatus;
+  uint32_t motorVoltage;
+  int32_t gauge;
+  int16_t rekupLevel;
+  int32_t level;
+  int16_t motorlevel;
+  bool light;
+  uint16_t rawTorque;
+  uint16_t maxMotorCurrent;
+  uint16_t currentMotorPower;
+  uint16_t wheelCircMm;   // Radumfang in mm
 };
 extern struct BionxMotorState motorState;
 
@@ -25,37 +26,55 @@ const int32_t TORQUE_FACTOR = (int32_t)(1.5625 * 65536);
 const int32_t PEAK_WEIGHT = (int32_t)(0.8 * 65536);
 const int32_t CURVE_WEIGHT = (int32_t)(0.2 * 65536);
 
-#define DECAY_PER_TICK      (int32_t)(0.95 * 65536)    // 99% Skalierung pro Tick
-#define FIXED_SCALE_16      65536UL  // 2^16 für 16:16 Festkomma
+#define DECAY_PER_TICK (int32_t)(0.95 * 65536)
+#define FIXED_SCALE_16 65536UL
 
 const int32_t TORQUE_THRESHOLD_HIGH = 15;
 const int32_t TORQUE_THRESHOLD_LOW = 2;
 
-#define FIXED_SCALE 16777216UL  // 2^24 für 8:24 Festkomma
+#define FIXED_SCALE 16777216UL
 
 #define INV_10 ((uint32_t)(FIXED_SCALE / 10))
 #define INV_100 ((uint32_t)(FIXED_SCALE / 100))
 #define INV_1000 ((uint32_t)(FIXED_SCALE / 1000))
 #define INV_51 ((uint32_t)(FIXED_SCALE / 51))
 
+#define MINSPEED 0
 
-#define MINSPEED 0 // Minimalgeschwindigkeit für Unterstützung (in U/min)
+#define BATTERY_INV_UPPER_RANGE 165191UL
+#define BATTERY_INV_LOWER_RANGE 934734UL
 
-// Precomputed für 8:24 Fixed-Point
-#define BATTERY_INV_UPPER_RANGE 165191UL   // (15 * FIXED_SCALE) / (BATTERY_VOLTAGE_MAX - BATTERY_VOLTAGE_NOM)
-#define BATTERY_INV_LOWER_RANGE 934734UL   // (85 * FIXED_SCALE) / (BATTERY_VOLTAGE_NOM - BATTERY_VOLTAGE_MIN)
+#define IIR_ALPHA (int32_t)(0.05 * 65536)
+#define IIR_1MALPHA (int32_t)(0.95 * 65536)
 
-#define IIR_ALPHA       (int32_t)(0.05 * 65536)
-#define IIR_1MALPHA     (int32_t)(0.95 * 65536 )
-
-const unsigned long STATUS_INTERVAL = 1000;  // 1 Hz
-const unsigned long PEAK_INTERVAL = 400;     // Zeit zwischen Peaks bei 60 U/min
+const unsigned long STATUS_INTERVAL = 1000;
+const unsigned long PEAK_INTERVAL = 400;
 
 // Task-Deklarationen
 void torqueTask(void *parameter);
 void statusTask(void *parameter);
 void buttonTask(void *parameter);
 void keepAliveTask(void *parameter);
+
+// Config-Mode Test-Task
+void configActuatorTask(void *parameter);
+
+// Config-Mode Testzustand
+extern volatile int16_t configAssistLevel;
+extern volatile bool configAssistEnabled;
+extern volatile uint8_t configRegenLimit;
+extern volatile int16_t configTargetLevel;
+extern volatile bool configBrakePressed;
+
+// Zentrale Schreibberechtigung auf REG_MOTOR_ASSIST_LEVEL:
+// 0 = niemand (sicher), 1 = torqueTask, 2 = configActuatorTask (Slider)
+extern volatile uint8_t controlSource;
+
+// CAN-Online-Status
+extern volatile bool canMotorOnline;
+extern volatile bool canWasOnline;
+extern volatile bool canBatteryOnline;
+extern bool batteryConnected;
 
 // Mutex für CAN-Bus Zugriff
 extern SemaphoreHandle_t canMutex;
