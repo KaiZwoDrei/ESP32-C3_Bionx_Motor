@@ -1,6 +1,8 @@
 #pragma once
 #include <Arduino.h>
 #include <Update.h>
+#include <esp_system.h>
+#include "driver/twai.h"
 #include "mongoose/mongoose.h"
 #include "02_bionx_motor.h"
 #include "05_can_functions.h"
@@ -212,6 +214,16 @@ static const char INDEX_HTML_PAGE[] PROGMEM = R"rawliteral(
     </div>
   </div>
   <div id="rawresult" class="mono"></div>
+</div>
+
+<div class="sec">🩺 Diagnose</div>
+<div class="card">
+  <div class="form-row" style="margin-bottom:8px">
+    <button class="secondary" onclick="fetchDiag()">Aktualisieren</button>
+    <label style="font-size:.75rem"><input type="checkbox" id="diagAuto"> alle 2 s</label>
+    <span id="diagStatus" style="font-size:.75rem;color:var(--muted);margin-left:auto"></span>
+  </div>
+  <div id="diagOut" class="mono" style="font-size:.75rem;line-height:1.5"></div>
 </div>
 
 <div class="sec">📦 OTA Update</div>
@@ -567,32 +579,81 @@ async function triggerReboot() {
     alert('ESP32 startet neu...');
   }
 }
+/* ================= Diagnose ================= */
+const RESET_REASON_TEXT = {
+  0: 'unbekannt', 1: 'Einschalten', 2: 'externer Pin', 3: 'Software (esp_restart)',
+  4: 'Absturz (Panic)', 5: 'Interrupt-Watchdog', 6: 'Task-Watchdog', 7: 'anderer Watchdog',
+  8: 'Deep-Sleep', 9: 'Brownout (Unterspannung)', 10: 'SDIO', 11: 'USB', 12: 'JTAG'
+};
+const TWAI_STATE_TEXT = { 0: 'STOPPED', 1: 'RUNNING', 2: 'BUS_OFF', 3: 'RECOVERING' };
+
+async function fetchDiag() {
+  const out = document.getElementById('diagOut');
+  const st = document.getElementById('diagStatus');
+  try {
+    const d = await (await fetch('/api/diag')).json();
+    const reads = d.canReadOk + d.canReadFail;
+    const failPct = reads ? (100 * d.canReadFail / reads).toFixed(2) : '0.00';
+    const up = d.uptimeS;
+    const upTxt = Math.floor(up / 3600) + 'h ' + Math.floor(up / 60) % 60 + 'm ' + up % 60 + 's';
+    const tasks = (d.tasks || []).map(t =>
+      `&nbsp;&nbsp;${t.name.padEnd(12, ' ')} ${t.free} B frei` + (t.free < 400 ? ' ⚠️' : '')).join('<br>');
+    out.innerHTML =
+      `<b>System</b><br>` +
+      `&nbsp;&nbsp;Laufzeit ${upTxt}, letzter Reset: ${RESET_REASON_TEXT[d.resetReason] || d.resetReason}<br>` +
+      `&nbsp;&nbsp;Heap frei ${d.heapFree} B (Minimum ${d.heapMin} B)<br>` +
+      `<b>CAN</b><br>` +
+      `&nbsp;&nbsp;Reads OK ${d.canReadOk}, Fehler ${d.canReadFail} (${failPct} %), davon Mutex-Timeout ${d.canMutexTimeout}<br>` +
+      `&nbsp;&nbsp;Resets ${d.canResets}, letzter Fehlercode E${d.canLastError}<br>` +
+      `&nbsp;&nbsp;TWAI ${d.twaiOk ? (TWAI_STATE_TEXT[d.twaiState] || d.twaiState) : 'n/a'}, ` +
+      `TX-Err ${d.txErr}, RX-Err ${d.rxErr}, Busfehler ${d.busErr}, RX verpasst ${d.rxMissed}, Arb. verloren ${d.arbLost}<br>` +
+      `<b>Motor</b><br>` +
+      `&nbsp;&nbsp;Radumfang ${d.wheelCircMm} mm, Temperatur ${d.tempC} °C, Leistung ${d.tempDerate} %` +
+      (d.tempDerate < 100 ? ' (Temperatur-Drosselung aktiv)' : '') + `<br>` +
+      `<b>Stack-Reserve (Minimum seit Start)</b><br>` + tasks;
+    st.innerText = new Date().toLocaleTimeString();
+  } catch (e) {
+    st.innerText = 'keine Verbindung';
+  }
+}
+setInterval(() => { if (document.getElementById('diagAuto').checked) fetchDiag(); }, 2000);
+
+/* ================= OTA (in 8-KB-Stuecken) ================= */
 async function uploadFirmware() {
-  let fileInput = document.getElementById('otafile');
+  const fileInput = document.getElementById('otafile');
   if (!fileInput.files.length) { alert('.bin wählen!'); return; }
-  let progressBar = document.getElementById('otaprogress');
-  let progressFill = document.getElementById('otafill');
-  let statusDiv = document.getElementById('otastatus');
+  const file = fileInput.files[0];
+  const progressBar = document.getElementById('otaprogress');
+  const progressFill = document.getElementById('otafill');
+  const statusDiv = document.getElementById('otastatus');
+  const CHUNK = 8192;
+
+  if (!confirm(`${file.name} (${Math.round(file.size / 1024)} KB) flashen? Der Motor wird dabei abgeschaltet.`)) return;
+
   progressBar.style.display = 'block';
-  statusDiv.innerText = 'Upload...';
-  let xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/firmware', true);
-  xhr.upload.onprogress = function(e) {
-    if (e.lengthComputable) {
-      let pct = Math.round((e.loaded / e.total) * 100);
-      progressFill.style.width = pct + '%';
-      statusDiv.innerText = 'Upload: ' + pct + '%';
+  for (let off = 0; off < file.size; off += CHUNK) {
+    const part = file.slice(off, off + CHUNK);
+    let ok = false, msg = '';
+    for (let retry = 0; retry < 3 && !ok; retry++) {
+      try {
+        const res = await fetch(`/api/firmware?offset=${off}&total=${file.size}`,
+                                {method: 'POST', body: part});
+        const j = await res.json();
+        ok = res.ok && j.success;
+        msg = j.error || '';
+        if (!ok && msg) break;  // Fehler vom ESP: nicht wiederholen
+      } catch (e) { msg = 'Verbindung unterbrochen'; }
     }
-  };
-  xhr.onload = function() {
-    if (xhr.status === 200) {
-      statusDiv.innerText = 'Flash OK! Neustart...';
-      setTimeout(() => location.reload(), 5000);
-    } else {
-      statusDiv.innerText = 'Fehler: ' + xhr.responseText;
+    if (!ok) {
+      statusDiv.innerText = `Fehler bei ${Math.round(off / 1024)} KB: ${msg}. Alte Firmware läuft weiter.`;
+      return;
     }
-  };
-  xhr.send(fileInput.files[0]);
+    const pct = Math.round(Math.min(off + CHUNK, file.size) / file.size * 100);
+    progressFill.style.width = pct + '%';
+    statusDiv.innerText = 'Upload: ' + pct + '%';
+  }
+  statusDiv.innerText = 'Flash OK! Neustart... (Seite lädt in 8 s neu)';
+  setTimeout(() => location.reload(), 8000);
 }
 
 /* ================= Init (ganz am Ende) ================= */
@@ -607,6 +668,7 @@ fetchTelemetry();
 
 // Mongoose Core Integration & API Callback
 static struct mg_mgr g_web_mgr;
+static uint32_t g_restart_at_ms = 0;  // != 0: Neustart nach dem Senden der Antwort
 
 extern bool configMode;
 
@@ -635,7 +697,7 @@ static void bionx_http_handler(struct mg_connection *c, int ev, void *ev_data) {
     // GET /api/telemetry
     else if (mg_match(hm->uri, mg_str("/api/telemetry"), NULL)) {
       mg_http_reply(c, 200, "Content-Type: application/json\r\nCache-Control: no-cache\r\n",
-        "{\"configMode\":%s,\"canMotorOnline\":%s,\"controlMode\":%d,\"wheelCircMm\":%u,\"motorSpeed\":%u,\"motorPower\":%u,\"motorTemperature\":%u,\"motorStatus\":%u,\"motorVoltage\":%u,\"rawTorque\":%u,\"motorlevel\":%d,\"testLevel\":%d,\"brakePressed\":%s,\"currentMotorPower\":%u}",
+        "{\"configMode\":%s,\"canMotorOnline\":%s,\"controlMode\":%d,\"wheelCircMm\":%u,\"motorSpeed\":%u,\"motorPower\":%u,\"motorTemperature\":%u,\"motorStatus\":%u,\"motorVoltage\":%u,\"rawTorque\":%u,\"motorlevel\":%d,\"testLevel\":%d,\"brakePressed\":%s,\"currentMotorPower\":%u,\"tempDerate\":%u}",
         configMode ? "true" : "false",
         canMotorOnline ? "true" : "false",
         controlSource,
@@ -643,7 +705,8 @@ static void bionx_http_handler(struct mg_connection *c, int ev, void *ev_data) {
         motorState.motorSpeed, motorState.motorPower,
         motorState.motorTemperature, motorState.motorStatus, motorState.motorVoltage,
         motorState.rawTorque, motorState.motorlevel, configTargetLevel,
-        configBrakePressed ? "true" : "false", motorState.currentMotorPower);
+        configBrakePressed ? "true" : "false", motorState.currentMotorPower,
+        (unsigned) tempDeratePercent);
     }
 
     // GET /api/read?id=32&reg=139
@@ -676,6 +739,12 @@ static void bionx_http_handler(struct mg_connection *c, int ev, void *ev_data) {
       }
 
       bool ok = writeBionxRegister((uint8_t)canid, (uint8_t)regaddr, (uint16_t)val);
+
+      // Radumfang geaendert -> statusTask liest ihn neu, Display-km/h stimmt sofort
+      if (ok && canid == BXID_MOTOR &&
+          (regaddr == REG_MOTOR_GEOMETRY_CIRC_HI || regaddr == REG_MOTOR_GEOMETRY_CIRC_LO)) {
+        wheelCircReload = true;
+      }
 
       mg_http_reply(c, 200, "Content-Type: application/json\r\nCache-Control: no-cache\r\n",
         "{\"success\":%s,\"id\":%ld,\"reg\":%ld,\"val\":%ld}",
@@ -723,25 +792,98 @@ static void bionx_http_handler(struct mg_connection *c, int ev, void *ev_data) {
     // POST /api/reboot
     else if (mg_match(hm->uri, mg_str("/api/reboot"), NULL)) {
       mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"success\":true}");
-      vTaskDelay(pdMS_TO_TICKS(500));
-      esp_restart();
+      g_restart_at_ms = millis() + 500;  // Neustart erst nach dem Senden (web_dashboard_poll)
     }
 
-    // POST /api/firmware - OTA
+    // POST /api/firmware?offset=..&total=..  - OTA in Stuecken
+    // Der Browser schickt die .bin in 8-KB-Teilen. So muss Mongoose nie das ganze
+    // Image (~840 KB) im RAM puffern. Update schreibt in die freie OTA-Partition,
+    // bei Fehlern bleibt die laufende Firmware aktiv.
     else if (mg_match(hm->uri, mg_str("/api/firmware"), NULL)) {
-      if (hm->body.len > 0) {
-        if (Update.begin(hm->body.len)) {
-          Update.write((uint8_t *) hm->body.buf, hm->body.len);
-          if (Update.end(true)) {
-            Serial.println("OTA Flash success! Rebooting...");
-            mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"success\":true}");
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            esp_restart();
-            return;
-          }
+      char buf[16];
+      long offset = mg_http_get_var(&hm->query, "offset", buf, sizeof(buf)) > 0 ? atol(buf) : -1;
+      long total  = mg_http_get_var(&hm->query, "total",  buf, sizeof(buf)) > 0 ? atol(buf) : -1;
+      static long otaExpected = 0;
+      const char *err = NULL;
+
+      if (offset < 0 || total <= 0 || hm->body.len == 0) {
+        err = "Parameter fehlen";
+      } else if (offset == 0) {
+        controlSource = 0;  // Motor waehrend des Updates sicher aus
+        if (Update.isRunning()) Update.abort();
+        otaExpected = 0;
+        if (!Update.begin((size_t) total)) err = "Update.begin fehlgeschlagen (Datei zu gross?)";
+      } else if (!Update.isRunning() || offset != otaExpected) {
+        err = "Reihenfolge falsch, bitte neu starten";
+      }
+
+      if (!err) {
+        size_t written = Update.write((uint8_t *) hm->body.buf, hm->body.len);
+        if (written != hm->body.len) {
+          err = "Schreiben fehlgeschlagen";
+          Update.abort();
+        } else {
+          otaExpected = offset + (long) hm->body.len;
         }
       }
-      mg_http_reply(c, 500, "Content-Type: application/json\r\n", "{\"success\":false}");
+
+      if (!err && otaExpected >= total) {
+        if (Update.end(true)) {
+          DBG_PRINTLN("[OTA] Erfolgreich, Neustart...");
+          mg_http_reply(c, 200, "Content-Type: application/json\r\n", "{\"success\":true,\"done\":true}");
+          g_restart_at_ms = millis() + 1000;
+          return;
+        }
+        err = "Pruefung fehlgeschlagen (keine gueltige Firmware?)";
+      }
+
+      if (err) {
+        DBG_PRINTF("[OTA] Fehler: %s\n", err);
+        mg_http_reply(c, 500, "Content-Type: application/json\r\n",
+                      "{\"success\":false,\"error\":\"%s\"}", err);
+      } else {
+        mg_http_reply(c, 200, "Content-Type: application/json\r\n",
+                      "{\"success\":true,\"done\":false}");
+      }
+    }
+
+    // GET /api/diag - Diagnose: CAN-Zaehler, TWAI-Status, Stacks, Heap
+    else if (mg_match(hm->uri, mg_str("/api/diag"), NULL)) {
+      twai_status_info_t st = {};
+      bool stOk = (twai_get_status_info(&st) == ESP_OK);
+
+      // Freie Stack-Bytes (Minimum seit Start) je Task
+      static const char *TASK_NAMES[] = {
+        "Torque", "KeepAlive", "Status", "Button", "CANWatch", "CfgActuator", "Mongoose", "loopTask"
+      };
+      char tasks[360];
+      size_t n = 0;
+      tasks[0] = 0;
+      for (size_t i = 0; i < sizeof(TASK_NAMES) / sizeof(TASK_NAMES[0]); i++) {
+        TaskHandle_t h = xTaskGetHandle(TASK_NAMES[i]);
+        if (!h) continue;
+        int w = snprintf(tasks + n, sizeof(tasks) - n, "%s{\"name\":\"%s\",\"free\":%u}",
+                         n ? "," : "", TASK_NAMES[i], (unsigned) uxTaskGetStackHighWaterMark(h));
+        if (w < 0 || (size_t) w >= sizeof(tasks) - n) { tasks[n] = 0; break; }
+        n += (size_t) w;
+      }
+
+      mg_http_reply(c, 200, "Content-Type: application/json\r\nCache-Control: no-cache\r\n",
+        "{\"uptimeS\":%lu,\"resetReason\":%d,\"heapFree\":%u,\"heapMin\":%u,"
+        "\"canReadOk\":%lu,\"canReadFail\":%lu,\"canMutexTimeout\":%lu,\"canResets\":%lu,"
+        "\"canLastError\":%u,\"twaiOk\":%s,\"twaiState\":%d,\"txErr\":%lu,\"rxErr\":%lu,"
+        "\"busErr\":%lu,\"rxMissed\":%lu,\"arbLost\":%lu,"
+        "\"wheelCircMm\":%u,\"tempC\":%u,\"tempDerate\":%u,\"tasks\":[%s]}",
+        (unsigned long) (millis() / 1000), (int) esp_reset_reason(),
+        (unsigned) ESP.getFreeHeap(), (unsigned) ESP.getMinFreeHeap(),
+        (unsigned long) canStatReadOk, (unsigned long) canStatReadFail,
+        (unsigned long) canStatMutexTimeout, (unsigned long) canStatResets,
+        (unsigned) canStatLastError, stOk ? "true" : "false", (int) st.state,
+        (unsigned long) st.tx_error_counter, (unsigned long) st.rx_error_counter,
+        (unsigned long) st.bus_error_count, (unsigned long) st.rx_missed_count,
+        (unsigned long) st.arb_lost_count,
+        (unsigned) motorState.wheelCircMm, (unsigned) motorState.motorTemperature,
+        (unsigned) tempDeratePercent, tasks);
     }
 
     else {
@@ -760,4 +902,7 @@ inline void web_dashboard_init(void) {
 // Poll Dashboard Server
 inline void web_dashboard_poll(void) {
   mg_mgr_poll(&g_web_mgr, 50);
+  if (g_restart_at_ms != 0 && (int32_t) (millis() - g_restart_at_ms) >= 0) {
+    esp_restart();
+  }
 }

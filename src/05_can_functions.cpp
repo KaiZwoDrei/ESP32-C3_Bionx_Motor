@@ -30,9 +30,17 @@ volatile bool canBatteryOnline = false;
 volatile uint8_t can_display_error_code = 0;
 volatile uint32_t can_error_display_until_ms = 0;
 
+// --- Diagnose-Zaehler (nur Statistik, beeinflussen die Kommunikation nicht) ---
+volatile uint32_t canStatReadOk = 0;
+volatile uint32_t canStatReadFail = 0;
+volatile uint32_t canStatMutexTimeout = 0;
+volatile uint32_t canStatResets = 0;
+volatile uint8_t  canStatLastError = 0;
+
 // --- Interner Fehlercode-Setter ---
 static void set_can_error_display(uint8_t code) {
   can_display_error_code = code;
+  canStatLastError = code;
   can_error_display_until_ms = (uint32_t)millis() + 5000UL;
   DBG_PRINTF("[CAN] Fehlercode %d wird 5s angezeigt\n", code);
 }
@@ -53,6 +61,7 @@ void setupCAN() {
 // ============================================================
 void canbus_reset() {
   DBG_PRINTLN("[CAN] === RESET wird durchgeführt ===");
+  canStatResets++;
 
   if (xSemaphoreTake(canMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
     CAN0.disable();
@@ -168,6 +177,7 @@ bool readBionxRegister(int canId, uint16_t address, uint16_t *result) {
 
     xSemaphoreGive(canMutex);
   } else {
+    canStatMutexTimeout++;
     mutexBlockCount++;
     if (mutexBlockCount >= 1000) {
       DBG_PRINTLN("[CAN] Mutex 1000x blockiert!");
@@ -177,10 +187,12 @@ bool readBionxRegister(int canId, uint16_t address, uint16_t *result) {
 
   // Fehler zählen + Online-Status mit Hysterese
   if (readSuccess) {
+    canStatReadOk++;
     consecutiveReadErrors = 0;
     canMotorOnline = true;
     canWasOnline = true;
   } else {
+    canStatReadFail++;
     consecutiveReadErrors++;
 
     // Erst nach CAN_OFFLINE_THRESHOLD Fehlern als offline werten

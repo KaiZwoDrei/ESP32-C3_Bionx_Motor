@@ -107,17 +107,46 @@ void setupBionx() {
   }
 
   DBG_PRINTF("[CAN] Maximaler Motor Strom: %u\n", motorState.maxMotorCurrent);
-  uint16_t circHi = 0, circLo = 0;
-  if (canMotorOnline &&
-      readBionxRegister(BXID_MOTOR, REG_MOTOR_GEOMETRY_CIRC_HI, &circHi) &&
-      readBionxRegister(BXID_MOTOR, REG_MOTOR_GEOMETRY_CIRC_LO, &circLo)) {
-    motorState.wheelCircMm = (circHi << 8) | circLo;
-  } else {
-    motorState.wheelCircMm = 2100;  // Fallback
+  motorState.wheelCircMm = 2100;  // Fallback, bis der Motor geantwortet hat
+  if (!(canMotorOnline && readWheelCirc())) {
+    wheelCircReload = true;       // statusTask holt es nach, sobald der Motor da ist
   }
+  DBG_PRINTF("[CAN] Radumfang: %u mm\n", motorState.wheelCircMm);
+}
+
+// Radumfang (Reg 0x44/0x45, mm) aus dem Motor lesen.
+// Nur plausible Werte (1000..3000 mm) werden uebernommen.
+volatile bool wheelCircReload = false;
+
+bool readWheelCirc() {
+  uint16_t circHi = 0, circLo = 0;
+  if (!readBionxRegister(BXID_MOTOR, REG_MOTOR_GEOMETRY_CIRC_HI, &circHi) ||
+      !readBionxRegister(BXID_MOTOR, REG_MOTOR_GEOMETRY_CIRC_LO, &circLo)) {
+    return false;
+  }
+  uint16_t circ = (circHi << 8) | circLo;
+  if (circ < 1000 || circ > 3000) return false;
+  motorState.wheelCircMm = circ;
+  return true;
+}
+
+// Temperatur-Drosselung: bis 70 °C volle Leistung, dann linear bis 0 % bei 90 °C.
+// Werte ueber 150 °C gelten als Lesefehler und drosseln nicht.
+volatile uint8_t tempDeratePercent = 100;
+
+uint8_t calcTempDeratePercent(uint16_t tempC) {
+  constexpr uint16_t TEMP_DERATE_START = 70;
+  constexpr uint16_t TEMP_DERATE_END = 90;
+  constexpr uint16_t TEMP_PLAUSIBLE_MAX = 150;
+
+  if (tempC > TEMP_PLAUSIBLE_MAX) return 100;
+  if (tempC <= TEMP_DERATE_START) return 100;
+  if (tempC >= TEMP_DERATE_END) return 0;
+  return (uint8_t)((TEMP_DERATE_END - tempC) * 100 / (TEMP_DERATE_END - TEMP_DERATE_START));
 }
 
 static uint32_t filteredVoltage = 54000UL;  // mV
+static bool filteredVoltageValid = false;   // erst mit echtem Messwert starten
 
 // Akkustand 0..100 % aus Spannung in mV (Ganzzahl, Q8-Rundung)
 // Kennlinie: 38,0..44,0 V -> 0..15 %, 44,0..51,5 V -> 15..90 %, 51,5..53,6 V -> 90..100 %
@@ -129,6 +158,12 @@ uint8_t calculateBatteryLevel(uint32_t Voltage) {
   constexpr uint32_t BATTERY_VOLTAGE_MAX = 53600UL;
   constexpr uint32_t UPPER_LINEAR_START = 51500UL;
   constexpr uint32_t LOWER_LINEAR_END = 44000UL;
+
+  // Erster plausibler Messwert setzt den Filter direkt (keine 30 s Einschwingen ab 54 V)
+  if (!filteredVoltageValid && Voltage >= 30000UL && Voltage <= 60000UL) {
+    filteredVoltage = Voltage;
+    filteredVoltageValid = true;
+  }
   filteredVoltage = ((FILTER_SCALE - ALPHA) * filteredVoltage + ALPHA * Voltage) / FILTER_SCALE;
 
   if (filteredVoltage >= BATTERY_VOLTAGE_MAX) return 100;
@@ -296,7 +331,9 @@ void statusTask(void *parameter) {
         }
         break;
       case 5:
-        readBionxRegister(BXID_MOTOR, REG_MOTOR_STATUS_TEMPERATURE, &motorState.motorTemperature);
+        if (readBionxRegister(BXID_MOTOR, REG_MOTOR_STATUS_TEMPERATURE, &motorState.motorTemperature)) {
+          tempDeratePercent = calcTempDeratePercent(motorState.motorTemperature);
+        }
         {
           int16_t batterylevel = calculateBatteryLevel(motorState.motorVoltage);
           updateDisplay(motorState.assistLevel, motorState.rekupLevel, motorState.motorSpeed,
@@ -304,8 +341,16 @@ void statusTask(void *parameter) {
         }
         break;
       case 6:
-        // Torque-Rohwert fuer Dashboard (Regelung liest selbst schneller)
-        readBionxRegister(BXID_MOTOR, REG_MOTOR_TORQUE_GAUGE_VALUE, &motorState.rawTorque);
+        if (wheelCircReload && canMotorOnline) {
+          // Radumfang nachladen (Motor war beim Start offline oder Wert im Dashboard geaendert)
+          if (readWheelCirc()) {
+            wheelCircReload = false;
+            DBG_PRINTF("[CAN] Radumfang nachgeladen: %u mm\n", motorState.wheelCircMm);
+          }
+        } else {
+          // Torque-Rohwert fuer Dashboard (Regelung liest selbst schneller)
+          readBionxRegister(BXID_MOTOR, REG_MOTOR_TORQUE_GAUGE_VALUE, &motorState.rawTorque);
+        }
         break;
     }
 
@@ -371,6 +416,12 @@ uint16_t processTorque(uint16_t rawTorque) {
       int32_t factor = 50 + (motorState.motorVoltage - 39000) * 50 / 4000;
       gauge = gauge * factor / 100;
     }
+  }
+
+  // Temperatur-Drosselung (Faktor wird im statusTask aus der Motortemperatur berechnet)
+  const uint8_t tempPct = tempDeratePercent;
+  if (tempPct < 100) {
+    gauge = gauge * tempPct / 100;
   }
 
   return (uint16_t)(gauge);

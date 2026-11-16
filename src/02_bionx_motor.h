@@ -55,7 +55,15 @@ extern bool batteryConnected;
 // Mutex für CAN-Bus Zugriff
 extern SemaphoreHandle_t canMutex;
 
+// Radumfang: true = statusTask liest Reg 0x44/0x45 neu (z.B. nach Aenderung im Dashboard)
+extern volatile bool wheelCircReload;
+
+// Temperatur-Drosselung in % (100 = keine Drosselung)
+extern volatile uint8_t tempDeratePercent;
+
 // Funktionsdeklarationen
 void setupBionx();
+bool readWheelCirc();
+uint8_t calcTempDeratePercent(uint16_t tempC);
 uint8_t calculateBatteryLevel(uint32_t Voltage);
 uint16_t processTorque(uint16_t rawTorque);
