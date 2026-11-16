@@ -3,5 +3,7 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
-/mongoose
-/src/mongoose/mongoose_fs.c
+
+# von PlatformIO bzw. vorschau.py erzeugt
+compile_commands.json
+dashboard_vorschau.html

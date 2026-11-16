@@ -35,7 +35,6 @@
 #define TASK_PRIO_BUTTON    1
 #define TASK_PRIO_CAN       1
 #define TASK_PRIO_STATUS    1
-#define TASK_PRIO_BLE       1
 #define TASK_PRIO_DISPLAY   1
 
 // Stack Größen in Bytes (ESP-IDF/Arduino ESP32)
