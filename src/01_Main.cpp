@@ -56,7 +56,8 @@ void setup() {
   // WLAN nur im CONFIG MODE - immer eigener Access Point
   if (configMode) {
     WiFi.mode(WIFI_AP);
-    WiFi.softAP("BionX_Setup", "bionx1234");
+    // Offenes WLAN ohne Passwort: laeuft nur im Config Mode (Taster beim Start)
+    WiFi.softAP("BionX_Setup");
 
     // Captive Portal: ALLE DNS-Anfragen auf unsere IP leiten
     dnsServer.start(53, "*", WiFi.softAPIP());
