@@ -9,7 +9,7 @@
 #include "freertos/event_groups.h"
 
 #define BUTTON_PIN_8 6
-#define BUTTON_PIN_20 10
+#define BUTTON_PIN_20 9
 
 ButtonState button;
 
